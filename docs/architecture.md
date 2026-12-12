@@ -165,6 +165,13 @@ Database constraints:
 
 Employee and role have a many-to-many relationship through `employee_role`.
 
+The `employee_role` join table must use:
+
+- Composite primary key on `(employee_id, role_id)`.
+- Foreign key `employee_id` referencing `employee.id`.
+- Foreign key `role_id` referencing `role.id`.
+- No duplicate employee-role pair; the composite primary key is the uniqueness constraint.
+
 ### 5.3 Ticket
 
 Purpose:
@@ -196,6 +203,7 @@ Database constraints:
 - `ticket_id ~ '^HD-[0-9]{4}-[0-9]{6}$'`.
 - `requester_id IS NOT NULL`.
 - `updated_at >= created_at`.
+- Unique constraint on `(id, requester_id)` to support the idempotency composite foreign key.
 
 Indexes:
 
@@ -237,6 +245,9 @@ Constraints:
 - `idempotency_key` is the primary key or has a unique constraint.
 - `employee_id` is a non-null foreign key.
 - `ticket_id` is a non-null, unique foreign key to `Ticket.id`.
+- `employee_id` and `ticket_id` must identify the same employee as `ticket.requester_id`.
+- Define a composite foreign key from `(ticket_id, employee_id)` to a uniqueness-protected `(ticket.id, ticket.requester_id)` key.
+- Do not implement this invariant with a trigger; application writes and the composite foreign key must enforce it.
 - `payload_hash` is exactly 64 lowercase hexadecimal characters.
 - `expires_at = created_at + retry_window_seconds` is enforced or established transactionally.
 - `metadata_retain_until = expires_at + metadata_retention_seconds` is established transactionally.
@@ -296,6 +307,7 @@ For an existing idempotent record:
 6. Before `expiresAt`, resolve and return the original ticket with `200`.
 
 The 200 retry must not update `updatedAt` or create a second ticket.
+Every successful idempotent retry, including retries resolved by a concurrent losing transaction, must include `Location: /api/v1/tickets/{ticketId}` for the original ticket.
 
 ### 6.2 Retrieve Ticket Flow
 
@@ -491,6 +503,7 @@ The recommended transaction flow is:
 7. The loser starts a separate read transaction and resolves the committed idempotency record and referenced ticket.
 8. It verifies employee ownership and the normalized payload hash.
 9. Matching employee and payload before `expiresAt` return `200` with the existing ticket.
+   The response includes the original ticket's relative Location header.
 10. A different employee or payload returns `409`.
 11. An expired key returns `409`.
 12. The loser performs no ticket insert or public-ID allocation after the uniqueness conflict.
@@ -626,6 +639,7 @@ The handler maps:
 | Temporary database/service failure | 503 |
 
 Field validation errors must be collected and returned together. Internal exception text and stack traces must not be returned.
+Spring Security `AuthenticationEntryPoint`, `AccessDeniedHandler`, and the plain-HTTP protocol filter use this same response shape rather than framework-specific HTML or text responses.
 
 ## 12. Security Architecture
 
@@ -637,6 +651,9 @@ Field validation errors must be collected and returned together. Internal except
 - TLS termination may occur at the reverse proxy or application listener.
 - A reverse proxy is trusted only for explicitly configured proxy networks.
 - Configure `Forwarded` or `X-Forwarded-Proto` handling narrowly so `X-Forwarded-Proto=https` is accepted only from the trusted proxy.
+- Trust forwarded protocol headers only from an explicit allowlist of proxy networks or addresses.
+- Reject or ignore conflicting forwarded protocol headers, including conflicting schemes in separate forwarded headers.
+- Reject untrusted requests that present forwarded HTTPS headers instead of forwarding their plain/HTTPS status as trusted.
 - The application must reject plain HTTP before the Spring Security Basic Authentication filter authenticates credentials.
 - If TLS terminates upstream, the application must confirm the forwarded HTTPS decision and must not bypass it for authenticated endpoints.
 
@@ -647,6 +664,13 @@ Field validation errors must be collected and returned together. Internal except
 - Authentication failures return `401`.
 - Role checks return `403` where role is insufficient.
 - Cross-employee employee access is hidden as `404` to avoid disclosure.
+
+Define custom Spring Security components using the same standardized JSON `ErrorResponse` structure:
+
+- `AuthenticationEntryPoint` for missing or invalid Basic Authentication; write `401` with `timestamp`, `status`, `error`, `message`, `path`, and `fieldErrors`.
+- `AccessDeniedHandler` for authenticated users without the required role; write `403` using the same envelope without revealing inaccessible resources.
+- An HTTP protocol filter before authentication writes `426` using the same envelope for plain HTTP API requests.
+- No Spring Security failure response may bypass the standardized JSON response or expose authentication internals.
 
 ### 12.3 Secrets and Configuration
 
