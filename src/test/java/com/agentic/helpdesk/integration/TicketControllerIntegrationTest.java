@@ -14,12 +14,21 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -45,6 +54,9 @@ class TicketControllerIntegrationTest extends PostgreSqlIntegrationTestBase {
     @Autowired
     private PasswordEncoder passwordEncoder;
 
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
     private Employee employee;
 
     @BeforeEach
@@ -61,6 +73,23 @@ class TicketControllerIntegrationTest extends PostgreSqlIntegrationTestBase {
                 .andExpect(status().isUnauthorized())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.status").value(401));
+    }
+
+    @Test
+    void shouldRejectAuthenticatedEmployeeWithUnsupportedRole() throws Exception {
+        Employee unsupportedEmployee = createEmployeeWithRole("ROLE_ADMIN");
+
+        mockMvc.perform(
+                        get("/api/v1/tickets/HD-2026-000001")
+                                .secure(true)
+                                .with(httpBasic(
+                                        unsupportedEmployee.getUsername(),
+                                        TEST_PASSWORD
+                                ))
+                )
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.status").value(403));
     }
 
     @Test
@@ -164,6 +193,7 @@ class TicketControllerIntegrationTest extends PostgreSqlIntegrationTestBase {
                 .andExpect(header().exists("Location"))
                 .andExpect(jsonPath("$.ticketId").exists())
                 .andExpect(jsonPath("$.status").value("OPEN"))
+                .andExpect(jsonPath("$.requesterId").value(employee.getPublicId()))
                 .andReturn()
                 .getResponse()
                 .getHeader("Location");
@@ -188,6 +218,98 @@ class TicketControllerIntegrationTest extends PostgreSqlIntegrationTestBase {
                 )
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ticketId").exists())
+                .andExpect(jsonPath("$.status").value("OPEN"));
+    }
+
+    @Test
+    void concurrentReplayReturnsOriginalTicketAndLocation() throws Exception {
+        String key = UUID.randomUUID().toString();
+        String originalLocation = mockMvc.perform(
+                        post("/api/v1/tickets")
+                                .secure(true)
+                                .with(httpBasic(employee.getUsername(), TEST_PASSWORD))
+                                .header("Idempotency-Key", key)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(validRequest())
+                )
+                .andExpect(status().isCreated())
+                .andReturn()
+                .getResponse()
+                .getHeader("Location");
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        try {
+            Future<MvcResult> first = submitConcurrentCreate(
+                    executor, key, ready, start
+            );
+            Future<MvcResult> second = submitConcurrentCreate(
+                    executor, key, ready, start
+            );
+
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            MvcResult firstResult = first.get(30, TimeUnit.SECONDS);
+            MvcResult secondResult = second.get(30, TimeUnit.SECONDS);
+            List<MvcResult> results = List.of(firstResult, secondResult);
+
+            assertThat(results)
+                    .extracting(result -> result.getResponse().getStatus())
+                    .containsExactly(200, 200);
+
+            assertThat(originalLocation).isNotBlank();
+            assertThat(firstResult.getResponse().getHeader("Location"))
+                    .isEqualTo(originalLocation);
+            assertThat(secondResult.getResponse().getHeader("Location"))
+                    .isEqualTo(originalLocation);
+
+            String ticketId = originalLocation.substring(
+                    originalLocation.lastIndexOf('/') + 1
+            );
+            for (MvcResult result : results) {
+                assertThat(result.getResponse().getContentAsString())
+                        .contains("\"ticketId\":\"" + ticketId + "\"");
+            }
+
+            Integer ticketCount = jdbcTemplate.queryForObject(
+                    """
+                    SELECT COUNT(*)
+                    FROM ticket t
+                    JOIN idempotency_record r ON r.ticket_id = t.id
+                    WHERE r.idempotency_key = CAST(? AS UUID)
+                    """,
+                    Integer.class,
+                    key
+            );
+            assertThat(ticketCount).isEqualTo(1);
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            executor.awaitTermination(10, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void shouldAllowSupportEngineerToCreateTicket() throws Exception {
+        Employee supportEngineer =
+                createEmployeeWithRole("ROLE_SUPPORT_ENGINEER");
+
+        mockMvc.perform(
+                        post("/api/v1/tickets")
+                                .secure(true)
+                                .with(httpBasic(
+                                        supportEngineer.getUsername(),
+                                        TEST_PASSWORD
+                                ))
+                                .header("Idempotency-Key", UUID.randomUUID().toString())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(validRequest())
+                )
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.requesterId").value(supportEngineer.getPublicId()))
                 .andExpect(jsonPath("$.status").value("OPEN"));
     }
 
@@ -285,14 +407,39 @@ class TicketControllerIntegrationTest extends PostgreSqlIntegrationTestBase {
         );
 
         Role role = roleRepository.findByName(roleName)
-                .orElseThrow(() ->
-                        new IllegalStateException("Required role not found: " + roleName));
+                .orElseGet(() -> roleRepository.saveAndFlush(new Role(roleName)));
 
         employeeRoleRepository.saveAndFlush(
                 new EmployeeRole(savedEmployee, role)
         );
 
         return savedEmployee;
+    }
+
+    private Future<MvcResult> submitConcurrentCreate(
+            ExecutorService executor,
+            String key,
+            CountDownLatch ready,
+            CountDownLatch start
+    ) {
+        return executor.submit(() -> {
+            ready.countDown();
+            if (!start.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException(
+                        "Timed out waiting to start concurrent request"
+                );
+            }
+
+            return mockMvc.perform(
+                            post("/api/v1/tickets")
+                                    .secure(true)
+                                    .with(httpBasic(employee.getUsername(), TEST_PASSWORD))
+                                    .header("Idempotency-Key", key)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(validRequest())
+                    )
+                    .andReturn();
+        });
     }
 
     private String validRequest() {

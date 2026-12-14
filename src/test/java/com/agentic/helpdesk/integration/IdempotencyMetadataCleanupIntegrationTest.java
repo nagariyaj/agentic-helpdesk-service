@@ -3,7 +3,11 @@ package com.agentic.helpdesk.integration;
 
 import com.agentic.helpdesk.api.dto.CreateTicketRequest;
 import com.agentic.helpdesk.entity.Employee;
+import com.agentic.helpdesk.entity.EmployeeRole;
+import com.agentic.helpdesk.entity.Role;
 import com.agentic.helpdesk.repository.EmployeeRepository;
+import com.agentic.helpdesk.repository.EmployeeRoleRepository;
+import com.agentic.helpdesk.repository.RoleRepository;
 import com.agentic.helpdesk.ticket.IdempotencyMetadataCleanupService;
 import com.agentic.helpdesk.ticket.TicketCreationService;
 import java.sql.Timestamp;
@@ -13,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.sql.ResultSet;
@@ -35,6 +40,12 @@ class IdempotencyMetadataCleanupIntegrationTest
     private EmployeeRepository employeeRepository;
 
     @Autowired
+    private EmployeeRoleRepository employeeRoleRepository;
+
+    @Autowired
+    private RoleRepository roleRepository;
+
+    @Autowired
     private JdbcTemplate jdbcTemplate;
 
     private Employee employee;
@@ -51,11 +62,19 @@ class IdempotencyMetadataCleanupIntegrationTest
                 )
         );
 
+        Role employeeRole = roleRepository.findByName("ROLE_EMPLOYEE")
+                .orElseThrow(() -> new IllegalStateException(
+                        "ROLE_EMPLOYEE was not seeded"
+                ));
+        employeeRoleRepository.saveAndFlush(
+                new EmployeeRole(employee, employeeRole)
+        );
+
         SecurityContextHolder.getContext().setAuthentication(
                 UsernamePasswordAuthenticationToken.authenticated(
                         employee.getUsername(),
                         "not-used",
-                        List.of()
+                        List.of(new SimpleGrantedAuthority("ROLE_EMPLOYEE"))
                 )
         );
     }
@@ -77,6 +96,7 @@ class IdempotencyMetadataCleanupIntegrationTest
 
         // Retry window has expired, but metadata retention has not.
         moveRecordToPastRetryWindow(retainedKey);
+        assertExpiredKeyMetadataIsStillRetained(retainedKey);
 
         int deletedCount = cleanupService.deleteExpiredMetadata();
 
@@ -103,6 +123,24 @@ class IdempotencyMetadataCleanupIntegrationTest
         assertTicketExists(ticketId);
     }
 
+    @Test
+    void shouldDeleteEligibleRecordsInBatchesOfOneHundred() {
+        int eligibleRecordCount = 101;
+        for (int i = 0; i < eligibleRecordCount; i++) {
+            createTicket(UUID.randomUUID());
+        }
+        moveEmployeeRecordsToPastRetentionDeadline();
+
+        int firstBatchCount = cleanupService.deleteExpiredMetadata();
+        int remainingCount = countEmployeeIdempotencyRecords();
+        int secondBatchCount = cleanupService.deleteExpiredMetadata();
+
+        assertThat(firstBatchCount).isEqualTo(100);
+        assertThat(remainingCount).isEqualTo(1);
+        assertThat(secondBatchCount).isEqualTo(1);
+        assertThat(countEmployeeIdempotencyRecords()).isZero();
+    }
+
     private String createTicket(UUID key) {
         return ticketCreationService.create(
                 new CreateTicketRequest(
@@ -121,6 +159,50 @@ class IdempotencyMetadataCleanupIntegrationTest
 
     private void moveRecordToPastRetryWindow(UUID key) {
         updateRecordTimestamps(key, -2L * 24 * 60 * 60);
+    }
+
+    private void moveEmployeeRecordsToPastRetentionDeadline() {
+        jdbcTemplate.update(
+                """
+                UPDATE idempotency_record
+                SET created_at = CURRENT_TIMESTAMP
+                        - ((retry_window_seconds + metadata_retention_seconds + 1)
+                           * INTERVAL '1 second'),
+                    expires_at = CURRENT_TIMESTAMP
+                        - ((metadata_retention_seconds + 1) * INTERVAL '1 second'),
+                    metadata_retain_until = CURRENT_TIMESTAMP - INTERVAL '1 second'
+                WHERE employee_id = ?
+                """,
+                employee.getId()
+        );
+    }
+
+    private int countEmployeeIdempotencyRecords() {
+        return jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM idempotency_record
+                WHERE employee_id = ?
+                """,
+                Integer.class,
+                employee.getId()
+        );
+    }
+
+    private void assertExpiredKeyMetadataIsStillRetained(UUID key) {
+        Integer matchingRecordCount = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM idempotency_record
+                WHERE idempotency_key = ?
+                  AND expires_at <= CURRENT_TIMESTAMP
+                  AND metadata_retain_until > CURRENT_TIMESTAMP
+                """,
+                Integer.class,
+                key
+        );
+
+        assertThat(matchingRecordCount).isEqualTo(1);
     }
 
 

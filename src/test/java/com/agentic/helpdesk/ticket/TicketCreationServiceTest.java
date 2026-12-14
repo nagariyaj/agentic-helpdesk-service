@@ -12,6 +12,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.AccessDeniedException;
 
 import java.util.List;
 import java.util.Optional;
@@ -69,6 +70,43 @@ class TicketCreationServiceTest {
 
         verify(transactionService).create(request, key);
         verifyNoInteractions(recoveryService);
+    }
+
+    @Test
+    void shouldAllowSupportEngineerToCreateTicket() {
+        UUID key = UUID.randomUUID();
+        CreateTicketRequest request = validRequest();
+        TicketCreationResult expected = mock(TicketCreationResult.class);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(
+                        "support1",
+                        "password",
+                        List.of(new SimpleGrantedAuthority("ROLE_SUPPORT_ENGINEER"))
+                )
+        );
+        when(transactionService.create(request, key)).thenReturn(expected);
+
+        assertThat(service.create(request, key)).isSameAs(expected);
+
+        verify(transactionService).create(request, key);
+        verifyNoInteractions(recoveryService);
+    }
+
+    @Test
+    void shouldRejectDirectCreationByUnsupportedRole() {
+        UUID key = UUID.randomUUID();
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(
+                        "admin1",
+                        "password",
+                        List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))
+                )
+        );
+
+        assertThatThrownBy(() -> service.create(validRequest(), key))
+                .isInstanceOf(AccessDeniedException.class);
+
+        verifyNoInteractions(transactionService, recoveryService);
     }
 
     @Test

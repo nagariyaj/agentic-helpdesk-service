@@ -22,4 +22,4 @@ jobs:
           cache: maven
 
       - name: Run tests
-        run: ./mvnw -Duser.timezone=UTC clean test
+        run: ./mvnw -Duser.timezone=UTC clean verify

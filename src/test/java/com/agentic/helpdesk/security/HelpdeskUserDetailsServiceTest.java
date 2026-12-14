@@ -75,14 +75,16 @@ class HelpdeskUserDetailsServiceTest {
     }
 
     @Test
-    void rejectsEmployeeWithoutSupportedPersistedRole() {
+    void loadsEmployeeWithoutSupportedPersistedRoleWithNoAuthorities() {
         Employee employee = employee(17L, true);
         when(employeeRepository.findByUsername("jane")).thenReturn(Optional.of(employee));
         when(employeeRoleRepository.findAllByEmployeeIdWithRole(17L))
             .thenReturn(List.of(linkFor(employee, new Role("ROLE_ADMIN"))));
 
-        assertThatThrownBy(() -> userDetailsService.loadUserByUsername("jane"))
-            .isInstanceOf(UsernameNotFoundException.class);
+        UserDetails details = userDetailsService.loadUserByUsername("jane");
+
+        assertThat(details.isEnabled()).isTrue();
+        assertThat(details.getAuthorities()).isEmpty();
         verify(employeeRoleRepository).findAllByEmployeeIdWithRole(17L);
     }
 

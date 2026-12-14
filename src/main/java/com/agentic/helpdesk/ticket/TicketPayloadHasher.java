@@ -2,7 +2,6 @@ package com.agentic.helpdesk.ticket;
 
 import com.agentic.helpdesk.api.dto.CreateTicketRequest;
 
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -39,12 +38,8 @@ public final class TicketPayloadHasher {
         Objects.requireNonNull(value, "Payload fields must not be null");
 
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-
-        // Four-byte, big-endian length prefix.
-        digest.update(ByteBuffer.allocate(Integer.BYTES)
-                .putInt(bytes.length)
-                .array());
-
+        digest.update(Integer.toString(bytes.length).getBytes(StandardCharsets.US_ASCII));
+        digest.update((byte) ':');
         digest.update(bytes);
     }
 }

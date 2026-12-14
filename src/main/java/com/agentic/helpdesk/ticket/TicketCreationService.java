@@ -7,6 +7,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
@@ -14,6 +15,9 @@ import java.util.UUID;
 
 @Service
 public class TicketCreationService {
+
+    private static final String ROLE_EMPLOYEE = "ROLE_EMPLOYEE";
+    private static final String ROLE_SUPPORT_ENGINEER = "ROLE_SUPPORT_ENGINEER";
 
     private final TicketCreationTransactionService transactionService;
     private final IdempotencyConflictRecoveryService recoveryService;
@@ -37,6 +41,16 @@ public class TicketCreationService {
                 || !authentication.isAuthenticated()
                 || authentication instanceof AnonymousAuthenticationToken) {
             throw new AccessDeniedException("Authentication is required");
+        }
+
+        boolean hasCreationRole = authentication.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .anyMatch(role -> ROLE_EMPLOYEE.equals(role)
+                        || ROLE_SUPPORT_ENGINEER.equals(role));
+        if (!hasCreationRole) {
+            throw new AccessDeniedException(
+                    "Insufficient role to create tickets"
+            );
         }
 
         String username = authentication.getName();

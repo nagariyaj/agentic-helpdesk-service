@@ -3,7 +3,11 @@ package com.agentic.helpdesk.integration;
 
 import com.agentic.helpdesk.api.dto.CreateTicketRequest;
 import com.agentic.helpdesk.entity.Employee;
+import com.agentic.helpdesk.entity.EmployeeRole;
+import com.agentic.helpdesk.entity.Role;
 import com.agentic.helpdesk.repository.EmployeeRepository;
+import com.agentic.helpdesk.repository.EmployeeRoleRepository;
+import com.agentic.helpdesk.repository.RoleRepository;
 import com.agentic.helpdesk.ticket.TicketCreationResult;
 import com.agentic.helpdesk.ticket.TicketCreationService;
 
@@ -13,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -36,6 +41,12 @@ class TicketCreationTransactionIntegrationTest
 
     @Autowired
     private EmployeeRepository employeeRepository;
+
+    @Autowired
+    private EmployeeRoleRepository employeeRoleRepository;
+
+    @Autowired
+    private RoleRepository roleRepository;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -181,6 +192,46 @@ class TicketCreationTransactionIntegrationTest
     }
 
     @Test
+    void concurrentRequestsWithSameKeyAndDifferentPayloadShouldConflict()
+            throws Exception {
+        UUID key = UUID.randomUUID();
+        CreateTicketRequest differentRequest = new CreateTicketRequest(
+                "Different subject",
+                "Different description",
+                "SOFTWARE",
+                "HIGH"
+        );
+
+        List<Integer> statuses = runConcurrentCreations(
+                key,
+                employee.getUsername(),
+                validRequest(),
+                employee.getUsername(),
+                differentRequest
+        );
+
+        assertThat(statuses).containsExactlyInAnyOrder(201, 409);
+        assertSingleTicketForKey(key);
+    }
+
+    @Test
+    void concurrentRequestsWithSameKeyFromDifferentEmployeesShouldConflict()
+            throws Exception {
+        UUID key = UUID.randomUUID();
+
+        List<Integer> statuses = runConcurrentCreations(
+                key,
+                employee.getUsername(),
+                validRequest(),
+                anotherEmployee.getUsername(),
+                validRequest()
+        );
+
+        assertThat(statuses).containsExactlyInAnyOrder(201, 409);
+        assertSingleTicketForKey(key);
+    }
+
+    @Test
     void concurrentRequestsWithSameKeyShouldCreateOnlyOneTicket()
             throws Exception {
 
@@ -276,8 +327,92 @@ class TicketCreationTransactionIntegrationTest
         }
     }
 
+    private List<Integer> runConcurrentCreations(
+            UUID key,
+            String firstUsername,
+            CreateTicketRequest firstRequest,
+            String secondUsername,
+            CreateTicketRequest secondRequest
+    ) throws Exception {
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        try {
+            Future<Integer> first = submitConcurrentCreation(
+                    executor, key, firstUsername, firstRequest, ready, start
+            );
+            Future<Integer> second = submitConcurrentCreation(
+                    executor, key, secondUsername, secondRequest, ready, start
+            );
+
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            return List.of(
+                    first.get(30, TimeUnit.SECONDS),
+                    second.get(30, TimeUnit.SECONDS)
+            );
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            executor.awaitTermination(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private Future<Integer> submitConcurrentCreation(
+            ExecutorService executor,
+            UUID key,
+            String username,
+            CreateTicketRequest request,
+            CountDownLatch ready,
+            CountDownLatch start
+    ) {
+        return executor.submit(() -> {
+            authenticate(username);
+            ready.countDown();
+
+            if (!start.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException(
+                        "Timed out waiting to start concurrent request"
+                );
+            }
+
+            try {
+                TicketCreationResult result =
+                        ticketCreationService.create(request, key);
+                return result.replayed() ? 200 : 201;
+            } catch (ResponseStatusException exception) {
+                return exception.getStatusCode().value();
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        });
+    }
+
+    private void assertSingleTicketForKey(UUID key) {
+        Integer recordCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM idempotency_record WHERE idempotency_key = ?",
+                Integer.class,
+                key
+        );
+        Integer ticketCount = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM ticket t
+                JOIN idempotency_record r ON r.ticket_id = t.id
+                WHERE r.idempotency_key = ?
+                """,
+                Integer.class,
+                key
+        );
+
+        assertThat(recordCount).isEqualTo(1);
+        assertThat(ticketCount).isEqualTo(1);
+    }
+
     private Employee createEmployee(String username) {
-        return employeeRepository.saveAndFlush(
+        Employee savedEmployee = employeeRepository.saveAndFlush(
                 new Employee(
                         username,
                         "PUBLIC-" + UUID.randomUUID(),
@@ -286,6 +421,16 @@ class TicketCreationTransactionIntegrationTest
                         Instant.now()
                 )
         );
+
+        Role employeeRole = roleRepository.findByName("ROLE_EMPLOYEE")
+                .orElseThrow(() -> new IllegalStateException(
+                        "ROLE_EMPLOYEE was not seeded"
+                ));
+        employeeRoleRepository.saveAndFlush(
+                new EmployeeRole(savedEmployee, employeeRole)
+        );
+
+        return savedEmployee;
     }
 
     private void authenticate(String username) {
@@ -293,7 +438,7 @@ class TicketCreationTransactionIntegrationTest
                 UsernamePasswordAuthenticationToken.authenticated(
                         username,
                         "not-used",
-                        List.of()
+                        List.of(new SimpleGrantedAuthority("ROLE_EMPLOYEE"))
                 )
         );
     }

@@ -47,17 +47,17 @@ class PostgreSqlConstraintIntegrationTest
 
     @Test
     void shouldRejectDuplicatePublicTicketId() {
-        insertTicket(employee.getId(), "HD-2026-000101");
+        insertTicket(employee.getId(), "HD-2099-000101");
 
         assertThatThrownBy(() ->
-                insertTicket(employee.getId(), "HD-2026-000101")
+                insertTicket(employee.getId(), "HD-2099-000101")
         ).isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test
     void shouldRejectTicketWithNonexistentRequester() {
         assertThatThrownBy(() ->
-                insertTicket(999999999L, "HD-2026-000102")
+                insertTicket(999999999L, "HD-2099-000102")
         ).isInstanceOf(DataIntegrityViolationException.class);
     }
 
@@ -66,10 +66,10 @@ class PostgreSqlConstraintIntegrationTest
         UUID key = UUID.randomUUID();
 
         Long firstTicketId =
-                insertTicket(employee.getId(), "HD-2026-000103");
+                insertTicket(employee.getId(), "HD-2099-000103");
 
         Long secondTicketId =
-                insertTicket(employee.getId(), "HD-2026-000104");
+                insertTicket(employee.getId(), "HD-2099-000104");
 
         insertIdempotencyRecord(key, employee.getId(), firstTicketId);
 
@@ -88,7 +88,7 @@ class PostgreSqlConstraintIntegrationTest
                 createEmployee("constraint-" + UUID.randomUUID());
 
         Long ticketId =
-                insertTicket(employee.getId(), "HD-2026-000105");
+                insertTicket(employee.getId(), "HD-2099-000105");
 
         assertThatThrownBy(() ->
                 insertIdempotencyRecord(
@@ -104,7 +104,7 @@ class PostgreSqlConstraintIntegrationTest
         assertThatThrownBy(() ->
                 insertTicket(
                         employee.getId(),
-                        "HD-2026-000106",
+                        "HD-2099-000106",
                         "INVALID_CATEGORY",
                         "HIGH",
                         "OPEN"
@@ -117,7 +117,7 @@ class PostgreSqlConstraintIntegrationTest
         assertThatThrownBy(() ->
                 insertTicket(
                         employee.getId(),
-                        "HD-2026-000107",
+                        "HD-2099-000107",
                         "SOFTWARE",
                         "URGENT",
                         "OPEN"
@@ -130,7 +130,7 @@ class PostgreSqlConstraintIntegrationTest
         assertThatThrownBy(() ->
                 insertTicket(
                         employee.getId(),
-                        "HD-2026-000108",
+                        "HD-2099-000108",
                         "SOFTWARE",
                         "HIGH",
                         "INVALID"

@@ -57,12 +57,6 @@ public class HelpdeskUserDetailsService implements UserDetailsService {
                         .map(SimpleGrantedAuthority::new)
                         .toList();
 
-        if (authorities.isEmpty()) {
-            throw new UsernameNotFoundException(
-                    "Invalid username or password"
-            );
-        }
-
         return new HelpdeskUserPrincipal(
                 employee.getId(),
                 employee.getUsername(),

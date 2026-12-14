@@ -24,7 +24,22 @@ public interface IdempotencyRecordRepository
 
     @Modifying
     @Transactional
-    @Query("delete from IdempotencyRecord record where record.metadataRetainUntil <= :metadataRetainUntil")
+    @Query(
+        value = """
+            WITH expired_records AS (
+                SELECT idempotency_key
+                FROM idempotency_record
+                WHERE metadata_retain_until <= :metadataRetainUntil
+                ORDER BY metadata_retain_until
+                LIMIT 100
+            )
+            DELETE FROM idempotency_record record
+            USING expired_records
+            WHERE record.idempotency_key = expired_records.idempotency_key
+              AND record.metadata_retain_until <= :metadataRetainUntil
+            """,
+        nativeQuery = true
+    )
     int deleteExpiredMetadataRecords(
         @Param("metadataRetainUntil") Instant metadataRetainUntil
     );

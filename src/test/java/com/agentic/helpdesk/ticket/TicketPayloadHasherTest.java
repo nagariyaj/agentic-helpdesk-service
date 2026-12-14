@@ -99,14 +99,14 @@ class TicketPayloadHasherTest {
     @Test
     void asciiPayloadShouldMatchApprovedHashVector() {
         var request = new CreateTicketRequest(
-                "Laptop issue",
-                "Laptop is not starting",
-                "HARDWARE",
+                "WiFi",
+                "No network",
+                "NETWORK",
                 "HIGH"
         );
 
         assertEquals(
-                "fe353090f652ef3c7d450b4c1591911c27b455ea855e92dba2e4ae26859a5701",
+                "f2feb160cc3514ef9a359176b1f1f066e0593f3e4f9bd33cd47e49b165f9d986",
                 TicketPayloadHasher.hash(request)
         );
     }
@@ -114,14 +114,14 @@ class TicketPayloadHasherTest {
     @Test
     void unicodePayloadShouldMatchApprovedHashVector() {
         var request = new CreateTicketRequest(
-                "\u0932\u0948\u092a\u091f\u0949\u092a \u0938\u092e\u0938\u094d\u092f\u093e",
-                "Laptop \u0938\u094d\u0915\u094d\u0930\u0940\u0928 \u0915\u093e\u092e \u0928\u0939\u0940\u0902 \u0915\u0930 \u0930\u0939\u0940 \u0939\u0948",
-                "HARDWARE",
+                "Café",
+                "Réseau indisponible",
+                "NETWORK",
                 "HIGH"
         );
 
         assertEquals(
-                "5a16786437fa1687d1f7889922f8bfe97fa81b4f3654ba2ddf6a566401b5c132",
+                "04d54c3d09354cf9ce42636b2c251c7917d1e764ded3396f77beb58b747a5013",
                 TicketPayloadHasher.hash(request)
         );
     }

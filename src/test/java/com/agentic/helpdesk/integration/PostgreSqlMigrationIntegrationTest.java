@@ -79,5 +79,17 @@ class PostgreSqlMigrationIntegrationTest
         );
 
         assertThat(sequenceCount).isEqualTo(1);
+
+        Integer futureSequenceCount = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM pg_sequences
+                WHERE schemaname = 'public'
+                AND sequencename = 'ticket_id_seq_2027'
+                """,
+                Integer.class
+        );
+
+        assertThat(futureSequenceCount).isEqualTo(1);
     }
 }
