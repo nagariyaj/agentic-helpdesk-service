@@ -62,8 +62,10 @@ Run the application:
 Docker must be running because integration tests use PostgreSQL Testcontainers.
 
 ```powershell
-.\mvnw.cmd "-Duser.timezone=UTC" clean test
+.\mvnw.cmd "-Duser.timezone=UTC" clean verify
 ```
+
+This runs the tests and Maven packaging verification.
 
 ## Continuous Integration
 
@@ -78,3 +80,7 @@ Workflow: `.github/workflows/ci.yml`
 - `docs/design-review.md` - Architecture/design review.
 - `docs/impl-plan.md` - Implementation plan.
 - `docs/idempotency-concurrency-design.md` - Idempotency and concurrency design.
+- `docs/user-stories.md` - MVP user stories and acceptance criteria.
+- `docs/code-review.md` - Independent code review findings and resolutions.
+- `docs/verification-report.md` - Verification scope and evidence.
+- `docs/pull-request.md` - Pull request record.
