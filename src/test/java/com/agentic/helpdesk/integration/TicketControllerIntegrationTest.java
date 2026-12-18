@@ -377,6 +377,27 @@ class TicketControllerIntegrationTest extends PostgreSqlIntegrationTestBase {
     }
 
     @Test
+    void shouldReturnNotFoundForValidFormatNonexistentTicket() throws Exception {
+        String ticketId = "HD-0000-000000";
+
+        Integer ticketCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM ticket WHERE ticket_id = ?",
+                Integer.class,
+                ticketId
+        );
+        assertThat(ticketCount).isZero();
+
+        mockMvc.perform(
+                        get("/api/v1/tickets/" + ticketId)
+                                .secure(true)
+                                .with(httpBasic(employee.getUsername(), TEST_PASSWORD))
+                )
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.message").value("Ticket not found"));
+    }
+
+    @Test
     void shouldRejectMalformedTicketId() throws Exception {
 
         mockMvc.perform(

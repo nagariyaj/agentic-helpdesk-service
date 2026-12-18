@@ -105,6 +105,42 @@ class TicketCreationTransactionIntegrationTest
     }
 
     @Test
+    void shouldPersistEqualCreationAndUpdateTimestamps() {
+        UUID key = UUID.randomUUID();
+
+        TicketCreationResult result =
+                ticketCreationService.create(validRequest(), key);
+
+        assertThat(result.ticket().createdAt()).isNotNull();
+        assertThat(result.ticket().updatedAt())
+                .isEqualTo(result.ticket().createdAt());
+
+        java.sql.Timestamp persistedCreatedAt = jdbcTemplate.queryForObject(
+                "SELECT created_at FROM ticket WHERE ticket_id = ?",
+                java.sql.Timestamp.class,
+                result.ticket().ticketId()
+        );
+        java.sql.Timestamp persistedUpdatedAt = jdbcTemplate.queryForObject(
+                "SELECT updated_at FROM ticket WHERE ticket_id = ?",
+                java.sql.Timestamp.class,
+                result.ticket().ticketId()
+        );
+
+        assertThat(persistedCreatedAt.toInstant())
+                .satisfies(persisted -> assertThat(
+                        java.time.Duration.between(
+                                persisted, result.ticket().createdAt()
+                        ).abs()
+                ).isLessThanOrEqualTo(java.time.Duration.ofNanos(1_000)));
+        assertThat(persistedUpdatedAt.toInstant())
+                .satisfies(persisted -> assertThat(
+                        java.time.Duration.between(
+                                persisted, result.ticket().updatedAt()
+                        ).abs()
+                ).isLessThanOrEqualTo(java.time.Duration.ofNanos(1_000)));
+    }
+
+    @Test
     void shouldReturnOriginalTicketForMatchingRetry() {
         UUID key = UUID.randomUUID();
 
